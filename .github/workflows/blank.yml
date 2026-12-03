@@ -1,0 +1,517 @@
+name: Build APK
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.7
+
+      - name: Create project and build
+        run: |
+          mkdir -p proj && cd proj
+          mkdir -p app
+          cat > app/build.gradle <<'EOF_FILE_0'
+          plugins { id 'com.android.application' }
+          android {
+              namespace 'app.musicprogress.style'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'app.musicprogress.style'
+                  minSdk 31
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+              buildTypes { release { minifyEnabled false } }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+          dependencies {
+              compileOnly project(':xposed-stub')
+          }
+          EOF_FILE_0
+          mkdir -p app/src/main
+          cat > app/src/main/AndroidManifest.xml <<'EOF_FILE_1'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <application
+                  android:allowBackup="false"
+                  android:label="@string/app_name"
+                  android:theme="@android:style/Theme.DeviceDefault.DayNight">
+                  <meta-data android:name="xposedmodule" android:value="true" />
+                  <meta-data android:name="xposeddescription" android:value="@string/xposed_description" />
+                  <meta-data android:name="xposedminversion" android:value="93" />
+                  <meta-data android:name="xposedscope" android:resource="@array/xposed_scope" />
+                  <meta-data android:name="xposedsharedprefs" android:value="true" />
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF_FILE_1
+          mkdir -p app/src/main/assets
+          cat > app/src/main/assets/xposed_init <<'EOF_FILE_2'
+          app.musicprogress.style.MusicProgressStyleHook
+          EOF_FILE_2
+          mkdir -p app/src/main/java/app/musicprogress/style
+          cat > app/src/main/java/app/musicprogress/style/MainActivity.java <<'EOF_FILE_3'
+          package app.musicprogress.style;
+
+          import android.app.Activity;
+          import android.content.SharedPreferences;
+          import android.os.Bundle;
+          import android.widget.Button;
+          import android.widget.LinearLayout;
+          import android.widget.RadioButton;
+          import android.widget.RadioGroup;
+          import android.widget.ScrollView;
+          import android.widget.TextView;
+          import android.widget.Toast;
+
+          public class MainActivity extends Activity {
+              static final String PREFS = "settings";
+              static final String KEY = "progress_style";
+              private static final String[] LABELS = {
+                      "Off (stock progress bar)", "Plain bar", "Flowing wave", "Waveform", "Segments"};
+              private static final int[] VALUES = {-1, 0, 1, 2, 3};
+
+              private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
+
+              @SuppressWarnings("deprecation")
+              @Override protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  SharedPreferences p;
+                  boolean readable = true;
+                  try {
+                      p = getSharedPreferences(PREFS, MODE_WORLD_READABLE);
+                  } catch (SecurityException e) {
+                      p = getSharedPreferences(PREFS, MODE_PRIVATE);
+                      readable = false;
+                  }
+                  final SharedPreferences prefs = p;
+                  int cur = 1;
+                  try { cur = Integer.parseInt(prefs.getString(KEY, "1")); } catch (Exception ignored) { }
+
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setPadding(dp(24), dp(48), dp(24), dp(24));
+
+                  TextView title = new TextView(this);
+                  title.setText("Music progress style");
+                  title.setTextSize(24);
+                  root.addView(title);
+
+                  TextView hint = new TextView(this);
+                  hint.setText("Enable this module in LSPosed for System UI, pick a style, then restart System UI."
+                          + (readable ? "" : "\n\nWarning: LSPosed is not active, so settings can't be shared yet."));
+                  hint.setPadding(0, dp(8), 0, dp(16));
+                  root.addView(hint);
+
+                  RadioGroup group = new RadioGroup(this);
+                  for (int i = 0; i < LABELS.length; i++) {
+                      RadioButton rb = new RadioButton(this);
+                      rb.setId(i + 1000);
+                      rb.setText(LABELS[i]);
+                      rb.setTextSize(18);
+                      group.addView(rb);
+                      if (VALUES[i] == cur) rb.setChecked(true);
+                  }
+                  group.setOnCheckedChangeListener((g, id) -> {
+                      int i = id - 1000;
+                      if (i >= 0 && i < VALUES.length) {
+                          prefs.edit().putString(KEY, String.valueOf(VALUES[i])).apply();
+                      }
+                  });
+                  root.addView(group);
+
+                  Button restart = new Button(this);
+                  restart.setText("Restart System UI (root)");
+                  restart.setOnClickListener(v -> new Thread(() -> {
+                      try {
+                          Runtime.getRuntime().exec(new String[]{"su", "-c", "pkill -f com.android.systemui"});
+                      } catch (Exception e) {
+                          runOnUiThread(() -> Toast.makeText(this, "No root access", Toast.LENGTH_SHORT).show());
+                      }
+                  }).start());
+                  root.addView(restart);
+
+                  ScrollView sv = new ScrollView(this);
+                  sv.addView(root);
+                  setContentView(sv);
+              }
+          }
+          EOF_FILE_3
+          mkdir -p app/src/main/java/app/musicprogress/style
+          cat > app/src/main/java/app/musicprogress/style/MusicProgressStyleHook.java <<'EOF_FILE_4'
+          package app.musicprogress.style;
+
+          import android.content.res.ColorStateList;
+          import android.graphics.Color;
+          import android.widget.SeekBar;
+
+          import de.robv.android.xposed.IXposedHookLoadPackage;
+          import de.robv.android.xposed.XC_MethodHook;
+          import de.robv.android.xposed.XSharedPreferences;
+          import de.robv.android.xposed.XposedBridge;
+          import de.robv.android.xposed.XposedHelpers;
+          import de.robv.android.xposed.callbacks.XC_LoadPackage;
+
+          /**
+           * Restyles the media progress SeekBar (lock screen / notification shade / control center card).
+           * Only the progress drawable is replaced; thumb, seeking and time labels stay native.
+           */
+          public class MusicProgressStyleHook implements IXposedHookLoadPackage {
+              private static final String MODULE_PKG = "app.musicprogress.style";
+              // AOSP layout media_session_view.xml uses this id for the card's SeekBar.
+              private static final String SEEKBAR_ID_NAME = "media_progress_bar";
+
+              @Override
+              public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
+                  if (!"com.android.systemui".equals(lpparam.packageName)
+                          && !"com.vivo.systemuiplugin".equals(lpparam.packageName)) return;
+                  try {
+                      XposedHelpers.findAndHookMethod(android.widget.ProgressBar.class,
+                              "onAttachedToWindow", new XC_MethodHook() {
+                          @Override protected void afterHookedMethod(MethodHookParam param) {
+                              if (!(param.thisObject instanceof SeekBar)) return;
+                              apply((SeekBar) param.thisObject);
+                          }
+                      });
+                  } catch (Throwable t) {
+                      XposedBridge.log("[OriginMediaFill] progress style hook failed: " + t);
+                  }
+              }
+
+              private static void apply(SeekBar sb) {
+                  try {
+                      if (sb.getId() == SeekBar.NO_ID) return;
+                      String name = sb.getResources().getResourceEntryName(sb.getId());
+                      if (!SEEKBAR_ID_NAME.equals(name)) return;
+                      if (sb.getProgressDrawable() instanceof WaveProgressDrawable) return;
+
+                      XSharedPreferences prefs = new XSharedPreferences(MODULE_PKG, "settings");
+                      prefs.reload();
+                      // Assumed key "progress_style": 0 default, 1 wave, 2 waveform, 3 segments.
+                      int style = Integer.parseInt(prefs.getString("progress_style", "1"));
+                      if (style < 0) return;
+
+                      ColorStateList t = sb.getProgressTintList();
+                      int color = t != null ? t.getDefaultColor() : Color.WHITE;
+                      WaveProgressDrawable d = new WaveProgressDrawable(
+                              style, sb.getResources().getDisplayMetrics().density, color);
+                      sb.setProgressDrawable(d);   // ProgressBar feeds the level; tint updates via setTintList
+                      d.setVisible(sb.getVisibility() == SeekBar.VISIBLE, false);
+                  } catch (Throwable ignored) { }
+              }
+          }
+          EOF_FILE_4
+          mkdir -p app/src/main/java/app/musicprogress/style
+          cat > app/src/main/java/app/musicprogress/style/WaveProgressDrawable.java <<'EOF_FILE_5'
+          package app.musicprogress.style;
+
+          import android.content.res.ColorStateList;
+          import android.graphics.Canvas;
+          import android.graphics.ColorFilter;
+          import android.graphics.Paint;
+          import android.graphics.Path;
+          import android.graphics.PixelFormat;
+          import android.graphics.Rect;
+          import android.graphics.RectF;
+          import android.graphics.drawable.Animatable;
+          import android.graphics.drawable.Drawable;
+          import android.os.SystemClock;
+
+          /**
+           * Original progress drawable with four styles. Used as a SeekBar progressDrawable:
+           * ProgressBar feeds it the level (0..10000), so it draws BOTH the track and the played part.
+           * The SeekBar's thumb, listener and time labels are untouched, so native seeking keeps working.
+           */
+          public class WaveProgressDrawable extends Drawable implements Animatable, Runnable {
+              public static final int STYLE_BAR = 0;
+              public static final int STYLE_WAVE = 1;
+              public static final int STYLE_WAVEFORM = 2;
+              public static final int STYLE_SEGMENTS = 3;
+
+              private static final long FRAME_MS = 33;
+
+              private final int style;
+              private final float dp;
+              private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+              private final Paint track = new Paint(Paint.ANTI_ALIAS_FLAG);
+              private final Path path = new Path();
+              private final RectF rect = new RectF();
+              private int color = 0xFFFFFFFF;
+              private float phase;
+              private boolean running;
+
+              public WaveProgressDrawable(int style, float density, int color) {
+                  this.style = style;
+                  this.dp = density;
+                  fill.setStyle(Paint.Style.STROKE);
+                  fill.setStrokeCap(Paint.Cap.ROUND);
+                  track.setStyle(Paint.Style.STROKE);
+                  track.setStrokeCap(Paint.Cap.ROUND);
+                  applyColor(color);
+              }
+
+              private void applyColor(int c) {
+                  color = c;
+                  fill.setColor(c);
+                  track.setColor((c & 0x00FFFFFF) | (0x55 << 24));
+              }
+
+              @Override public void setTintList(ColorStateList tint) {
+                  if (tint != null) {
+                      applyColor(tint.getColorForState(getState(), tint.getDefaultColor()));
+                      invalidateSelf();
+                  }
+              }
+
+              @Override public void setTint(int tintColor) {
+                  applyColor(tintColor);
+                  invalidateSelf();
+              }
+
+              @Override protected boolean onLevelChange(int level) {
+                  invalidateSelf();
+                  return true;
+              }
+
+              @Override public int getIntrinsicHeight() {
+                  return (int) ((style == STYLE_BAR ? 4 : 16) * dp);
+              }
+
+              @Override public void draw(Canvas c) {
+                  Rect b = getBounds();
+                  if (b.width() <= 0) return;
+                  float level = Math.max(0f, Math.min(1f, getLevel() / 10000f));
+                  float cy = b.exactCenterY();
+                  float progX = b.left + b.width() * level;
+                  switch (style) {
+                      case STYLE_WAVE: drawWave(c, b, cy, progX); break;
+                      case STYLE_WAVEFORM: drawWaveform(c, b, cy, progX); break;
+                      case STYLE_SEGMENTS: drawSegments(c, b, cy, progX); break;
+                      default: drawBar(c, b, cy, progX); break;
+                  }
+              }
+
+              private void drawBar(Canvas c, Rect b, float cy, float progX) {
+                  float sw = 3 * dp;
+                  fill.setStrokeWidth(sw);
+                  track.setStrokeWidth(sw);
+                  float inset = sw / 2;
+                  c.drawLine(b.left + inset, cy, b.right - inset, cy, track);
+                  if (progX > b.left + inset) c.drawLine(b.left + inset, cy, progX, cy, fill);
+              }
+
+              private void drawWave(Canvas c, Rect b, float cy, float progX) {
+                  float sw = 3 * dp;
+                  float amp = Math.min(b.height() / 2f - sw, 3.5f * dp);
+                  float len = 22 * dp;
+                  fill.setStrokeWidth(sw);
+                  track.setStrokeWidth(sw);
+                  c.drawLine(Math.max(progX, b.left), cy, b.right - sw / 2, cy, track);
+                  path.rewind();
+                  float step = 2 * dp;
+                  path.moveTo(b.left, cy + (float) (amp * Math.sin(phase)));
+                  for (float x = b.left + step; x < progX; x += step) {
+                      float y = cy + (float) (amp * Math.sin(2 * Math.PI * (x - b.left) / len + phase));
+                      path.lineTo(x, y);
+                  }
+                  c.drawPath(path, fill);
+              }
+
+              private void drawWaveform(Canvas c, Rect b, float cy, float progX) {
+                  float barW = 3 * dp, gap = 3 * dp;
+                  float maxH = b.height() - 2 * dp;
+                  int i = 0;
+                  for (float x = b.left + barW / 2; x < b.right; x += barW + gap, i++) {
+                      float k = 0.3f + 0.7f * (float) Math.abs(Math.sin(i * 1.7 + phase * 0.6)
+                              * Math.cos(i * 0.45 + phase * 0.25));
+                      float h = Math.max(barW, maxH * k);
+                      Paint p = x <= progX ? fill : track;
+                      p.setStrokeWidth(barW);
+                      c.drawLine(x, cy - h / 2 + barW / 2, x, cy + h / 2 - barW / 2, p);
+                  }
+              }
+
+              private void drawSegments(Canvas c, Rect b, float cy, float progX) {
+                  float segW = 16 * dp, gap = 4 * dp, h = 4 * dp, r = h / 2;
+                  for (float x = b.left; x < b.right; x += segW + gap) {
+                      float end = Math.min(x + segW, b.right);
+                      rect.set(x, cy - h / 2, end, cy + h / 2);
+                      Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+                      p.setStyle(Paint.Style.FILL);
+                      p.setColor(track.getColor());
+                      c.drawRoundRect(rect, r, r, p);
+                      if (progX > x) {
+                          int save = c.save();
+                          c.clipRect(x, rect.top, Math.min(progX, end), rect.bottom);
+                          p.setColor(color);
+                          c.drawRoundRect(rect, r, r, p);
+                          c.restoreToCount(save);
+                      }
+                  }
+              }
+
+              // Decorative animation only (no audio sampling).
+              @Override public void run() {
+                  if (!running) return;
+                  phase += 0.14f;
+                  invalidateSelf();
+                  scheduleSelf(this, SystemClock.uptimeMillis() + FRAME_MS);
+              }
+
+              @Override public void start() {
+                  if (running || style == STYLE_BAR || style == STYLE_SEGMENTS) return;
+                  running = true;
+                  scheduleSelf(this, SystemClock.uptimeMillis() + FRAME_MS);
+              }
+
+              @Override public void stop() {
+                  running = false;
+                  unscheduleSelf(this);
+              }
+
+              @Override public boolean isRunning() { return running; }
+
+              @Override public boolean setVisible(boolean visible, boolean restart) {
+                  boolean changed = super.setVisible(visible, restart);
+                  if (visible) start(); else stop();
+                  return changed;
+              }
+
+              @Override public void setAlpha(int alpha) { fill.setAlpha(alpha); }
+              @Override public void setColorFilter(ColorFilter cf) { fill.setColorFilter(cf); track.setColorFilter(cf); }
+              @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+          }
+          EOF_FILE_5
+          mkdir -p app/src/main/res/values
+          cat > app/src/main/res/values/arrays.xml <<'EOF_FILE_6'
+          <resources>
+              <string-array name="xposed_scope">
+                  <item>com.android.systemui</item>
+              </string-array>
+          </resources>
+          EOF_FILE_6
+          mkdir -p app/src/main/res/values
+          cat > app/src/main/res/values/strings.xml <<'EOF_FILE_7'
+          <resources>
+              <string name="app_name">Music Progress Style</string>
+              <string name="xposed_description">Wave, waveform and segment styles for the music progress bar in SystemUI</string>
+          </resources>
+          EOF_FILE_7
+          cat > build.gradle <<'EOF_FILE_8'
+          plugins {
+              id 'com.android.application' version '8.5.2' apply false
+          }
+          EOF_FILE_8
+          cat > gradle.properties <<'EOF_FILE_9'
+          org.gradle.jvmargs=-Xmx2g
+          android.useAndroidX=false
+          android.nonTransitiveRClass=true
+          EOF_FILE_9
+          cat > settings.gradle <<'EOF_FILE_10'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "MusicProgressStyle"
+          include ':app', ':xposed-stub'
+          EOF_FILE_10
+          mkdir -p xposed-stub
+          cat > xposed-stub/build.gradle <<'EOF_FILE_11'
+          plugins { id 'java-library' }
+          java {
+              sourceCompatibility = JavaVersion.VERSION_17
+              targetCompatibility = JavaVersion.VERSION_17
+          }
+          EOF_FILE_11
+          mkdir -p xposed-stub/src/main/java/de/robv/android/xposed
+          cat > xposed-stub/src/main/java/de/robv/android/xposed/IXposedHookLoadPackage.java <<'EOF_FILE_12'
+          package de.robv.android.xposed;
+          import de.robv.android.xposed.callbacks.XC_LoadPackage;
+          public interface IXposedHookLoadPackage {
+              void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) throws Throwable;
+          }
+          EOF_FILE_12
+          mkdir -p xposed-stub/src/main/java/de/robv/android/xposed
+          cat > xposed-stub/src/main/java/de/robv/android/xposed/XC_MethodHook.java <<'EOF_FILE_13'
+          package de.robv.android.xposed;
+          public abstract class XC_MethodHook {
+              public XC_MethodHook() {}
+              protected void beforeHookedMethod(MethodHookParam param) throws Throwable {}
+              protected void afterHookedMethod(MethodHookParam param) throws Throwable {}
+              public static class MethodHookParam {
+                  public java.lang.reflect.Member method;
+                  public Object thisObject;
+                  public Object[] args;
+                  public Object getResult() { return null; }
+                  public void setResult(Object r) {}
+              }
+              public class Unhook { public void unhook() {} }
+          }
+          EOF_FILE_13
+          mkdir -p xposed-stub/src/main/java/de/robv/android/xposed
+          cat > xposed-stub/src/main/java/de/robv/android/xposed/XSharedPreferences.java <<'EOF_FILE_14'
+          package de.robv.android.xposed;
+          public class XSharedPreferences {
+              public XSharedPreferences(String packageName) {}
+              public XSharedPreferences(String packageName, String prefFileName) {}
+              public boolean reload() { return false; }
+              public String getString(String key, String defValue) { return defValue; }
+          }
+          EOF_FILE_14
+          mkdir -p xposed-stub/src/main/java/de/robv/android/xposed
+          cat > xposed-stub/src/main/java/de/robv/android/xposed/XposedBridge.java <<'EOF_FILE_15'
+          package de.robv.android.xposed;
+          public class XposedBridge {
+              public static void log(String text) {}
+              public static void log(Throwable t) {}
+          }
+          EOF_FILE_15
+          mkdir -p xposed-stub/src/main/java/de/robv/android/xposed
+          cat > xposed-stub/src/main/java/de/robv/android/xposed/XposedHelpers.java <<'EOF_FILE_16'
+          package de.robv.android.xposed;
+          public class XposedHelpers {
+              public static XC_MethodHook.Unhook findAndHookMethod(Class<?> clazz, String methodName,
+                      Object... parameterTypesAndCallback) { return null; }
+          }
+          EOF_FILE_16
+          mkdir -p xposed-stub/src/main/java/de/robv/android/xposed/callbacks
+          cat > xposed-stub/src/main/java/de/robv/android/xposed/callbacks/XC_LoadPackage.java <<'EOF_FILE_17'
+          package de.robv.android.xposed.callbacks;
+          public abstract class XC_LoadPackage {
+              public static class LoadPackageParam {
+                  public String packageName;
+                  public String processName;
+                  public ClassLoader classLoader;
+              }
+          }
+          EOF_FILE_17
+          ls -R app xposed-stub | head -40
+          gradle assembleDebug --no-daemon --stacktrace
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MusicProgressStyle-apk
+          path: proj/app/build/outputs/apk/debug/*.apk
